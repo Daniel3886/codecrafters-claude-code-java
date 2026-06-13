@@ -2,17 +2,17 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openai.client.OpenAIClient;
 import com.openai.client.okhttp.OpenAIOkHttpClient;
-import com.openai.core.JsonField;
+import com.openai.core.JsonObject;
+import com.openai.core.JsonString;
 import com.openai.core.JsonValue;
 import com.openai.models.FunctionDefinition;
 import com.openai.models.FunctionParameters;
 import com.openai.models.chat.completions.*;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -41,63 +41,97 @@ public class Main {
                 .build();
 
 
-        ChatCompletion response;
-        response = client.chat().completions().create(
-                ChatCompletionCreateParams.builder()
-                        .model("anthropic/claude-haiku-4.5")
-                        .addUserMessage(prompt)
-                        .addTool(
-                                ChatCompletionTool.builder()
-                                        .type(JsonValue.from("function"))
-                                        .function(
-                                                FunctionDefinition.builder()
-                                                        .name("Read")
-                                                        .description("Read and return the contents of a file")
-                                                        .parameters(
-                                                                FunctionParameters.builder()
-                                                                        .putAdditionalProperty("type", JsonValue.from("object"))
-                                                                        .putAdditionalProperty("properties", JsonValue.from(Map.of(
-                                                                                "file_path", Map.of(
-                                                                                        "type", "string",
-                                                                                        "description", "The path to the file to read"
-                                                                                )
-                                                                        )))
-                                                                        .putAdditionalProperty("required", JsonValue.from(List.of("file_path")))
-                                                                        .build()
-                                                        )
-                                                        .build()
-                                        )
-                                        .build()
-                        )
-                        .build()
-        );
-
-        ObjectMapper mapper = new ObjectMapper();
-        if (response.choices().isEmpty()) {
-            throw new RuntimeException("no choices in response");
-        }
-
         // You can use print statements as follows for debugging, they'll be visible when running tests.
         System.err.println("Logs from your program will appear here!");
 
-        ChatCompletionMessage message = response.choices().get(0).message();
+        ArrayList<ChatCompletionMessageParam> messages = new ArrayList<>();
+        messages.add(
+                ChatCompletionMessageParam.ofUser(
+                        ChatCompletionUserMessageParam.builder().content(prompt).build()));
 
-        if (message.toolCalls().isPresent()) {
-            var toolCall = message.toolCalls().get().getFirst();
-            var function = toolCall.function();
+        var tools = makeTools();
 
-            if ("Read".equals(function.name())) {
-                JsonNode argsJson = mapper.readTree(function.arguments());
+        while (true) {
+            ChatCompletion response =
+                    client.chat()
+                            .completions()
+                            .create(
+                                    ChatCompletionCreateParams.builder()
+                                            .model("anthropic/claude-haiku-4.5")
+                                            .messages(messages)
+                                            .tools(tools)
+                                            .build());
 
-                String filePath = argsJson.path("file_path").asText();
+            if (response.choices().isEmpty()) {
+                throw new RuntimeException("no choices in response");
+            }
 
-                String contents = Files.readString(Path.of(filePath), StandardCharsets.UTF_8);
-                System.out.print(contents);
-                return;
+            ChatCompletion.Choice choice = response.choices().getFirst();
+
+            messages.add(ChatCompletionMessageParam.ofAssistant(choice.message().toParam()));
+
+
+            var toolCalls = choice.message().toolCalls().orElse(List.of());
+
+            if (toolCalls.isEmpty()) {
+                System.out.print(choice.message().content().orElse(""));
+                break;
+            }
+
+
+            for (ChatCompletionMessageToolCall toolCall : toolCalls) {
+                String name = toolCall.function().name();
+                String arguments = toolCall.function().arguments();
+
+                String result = "";
+
+
+                if ("Read".equals(name)) {
+                    result = processRead(arguments);
+                } else {
+                   throw new RuntimeException("Unknown tool: " + name);
+                }
+
+                messages.add(
+                        ChatCompletionMessageParam.ofTool(
+                                ChatCompletionToolMessageParam.builder()
+                                        .toolCallId(toolCall.id())
+                                        .content(result)
+                                        .build()));
             }
         }
+    }
 
-        // TODO: Uncomment the line below to pass the first stage
-        System.out.print(message.content().orElse(""));
+    private static List<ChatCompletionTool> makeTools() {
+        var params = FunctionParameters.builder()
+                .putAdditionalProperty("type", JsonString.of("object"))
+                .putAdditionalProperty("properties", JsonObject.of(
+                        Map.of(
+                                "file_path", JsonObject.of(Map.of(
+                                        "type", JsonString.of("string"),
+                                        "description", JsonString.of("The path to the file to read")
+                                ))
+                        )
+                ))
+                .putAdditionalProperty("required", JsonValue.from(List.of("file_path")))
+                .build();
+
+        var readTool = ChatCompletionTool.builder()
+                .type(JsonString.of("function"))
+                .function(FunctionDefinition.builder()
+                        .name("Read")
+                        .description("Read and return the contents of a file")
+                        .parameters(params)
+                        .build())
+                .build();
+        return List.of(readTool);
+    }
+
+    private static String processRead(String arguments) throws IOException {
+        JsonNode jsonNode = new ObjectMapper().readTree(arguments);
+        String filePath = jsonNode.get("file_path").asText();
+
+        Path path = Path.of(filePath);
+        return Files.readString(path);
     }
 }
