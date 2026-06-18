@@ -196,6 +196,19 @@ public class Main {
 
     private static String processBash(String arguments) throws IOException {
         JsonNode jsonNode = new ObjectMapper().readTree(arguments);
-        return jsonNode.get("command").asText();
+        String command = jsonNode.get("command").asText();
+
+        ProcessBuilder processBuilder = new ProcessBuilder("sh", "-c", command);
+        processBuilder.redirectErrorStream(true);
+
+        try {
+            Process process = processBuilder.start();
+            String output = new String(process.getInputStream().readAllBytes());
+            int exitCode = process.waitFor();
+
+            return exitCode == 0 ? output : "Command failed with exit code " + exitCode;
+        } catch (IOException | InterruptedException e) {
+            return "Error executing command: " + e.getMessage();
+        }
     }
 }
