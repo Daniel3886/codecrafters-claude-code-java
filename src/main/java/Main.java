@@ -83,15 +83,12 @@ public class Main {
                 String name = toolCall.function().name();
                 String arguments = toolCall.function().arguments();
 
-                String result;
-
-                if ("Read".equals(name)) {
-                    result = processRead(arguments);
-                } else if("Write".equals(name)){
-                    result = processWrite(arguments);
-                } else {
-                   throw new RuntimeException("Unknown tool: " + name);
-                }
+                String result = switch (name) {
+                    case "Read" -> processRead(arguments);
+                    case "Write" -> processWrite(arguments);
+                    case "Bash" -> processBash(arguments);
+                    default -> throw new RuntimeException("Unknown tool: " + name);
+                };
 
                 messages.add(
                         ChatCompletionMessageParam.ofTool(
@@ -136,6 +133,20 @@ public class Main {
                 .putAdditionalProperty("required", JsonValue.from(List.of("file_path", "content")))
                 .build();
 
+        var paramsBash = FunctionParameters.builder()
+                .putAdditionalProperty("type", JsonString.of("object"))
+                .putAdditionalProperty("properties", JsonObject.of(
+                        Map.of(
+                                "command", JsonObject.of(Map.of(
+                                        "type", JsonString.of("string"),
+                                        "description", JsonString.of("The command to execute")
+                                ))
+
+                        )
+                ))
+                .putAdditionalProperty("required", JsonValue.from(List.of("command")))
+                .build();
+
         var readTool = ChatCompletionTool.builder()
                 .type(JsonString.of("function"))
                 .function(FunctionDefinition.builder()
@@ -154,7 +165,16 @@ public class Main {
                         .build()
                 ).build();
 
-        return List.of(readTool, writeTool);
+        var bashTool = ChatCompletionTool.builder()
+                .type(JsonString.of("function"))
+                .function(FunctionDefinition.builder()
+                        .name("Bash")
+                        .description("Execute a shell command")
+                        .parameters(paramsBash)
+                        .build()
+                ).build();
+
+        return List.of(readTool, writeTool, bashTool);
     }
 
     private static String processRead(String arguments) throws IOException {
@@ -172,5 +192,10 @@ public class Main {
 
         Files.writeString(Path.of(filePath), content);
         return "File written successfully";
+    }
+
+    private static String processBash(String arguments) throws IOException {
+        JsonNode jsonNode = new ObjectMapper().readTree(arguments);
+        return jsonNode.get("command").asText();
     }
 }
