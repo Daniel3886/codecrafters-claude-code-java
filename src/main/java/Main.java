@@ -83,11 +83,12 @@ public class Main {
                 String name = toolCall.function().name();
                 String arguments = toolCall.function().arguments();
 
-                String result = "";
-
+                String result;
 
                 if ("Read".equals(name)) {
                     result = processRead(arguments);
+                } else if("Write".equals(name)){
+                    result = processWrite(arguments);
                 } else {
                    throw new RuntimeException("Unknown tool: " + name);
                 }
@@ -97,13 +98,14 @@ public class Main {
                                 ChatCompletionToolMessageParam.builder()
                                         .toolCallId(toolCall.id())
                                         .content(result)
-                                        .build()));
+                                        .build())
+                );
             }
         }
     }
 
     private static List<ChatCompletionTool> makeTools() {
-        var params = FunctionParameters.builder()
+        var paramsRead = FunctionParameters.builder()
                 .putAdditionalProperty("type", JsonString.of("object"))
                 .putAdditionalProperty("properties", JsonObject.of(
                         Map.of(
@@ -116,15 +118,43 @@ public class Main {
                 .putAdditionalProperty("required", JsonValue.from(List.of("file_path")))
                 .build();
 
+        var paramsWrite = FunctionParameters.builder()
+                .putAdditionalProperty("type", JsonString.of("object"))
+                .putAdditionalProperty("properties", JsonObject.of(
+                        Map.of(
+                                "file_path", JsonObject.of(Map.of(
+                                        "type", JsonString.of("string"),
+                                        "description", JsonString.of("The path of the file to write to")
+                                )),
+                                "content", JsonObject.of(Map.of(
+                                        "type", JsonString.of("string"),
+                                        "description", JsonString.of("The content to write to the file")
+                                ))
+
+                        )
+                ))
+                .putAdditionalProperty("required", JsonValue.from(List.of("file_path", "content")))
+                .build();
+
         var readTool = ChatCompletionTool.builder()
                 .type(JsonString.of("function"))
                 .function(FunctionDefinition.builder()
                         .name("Read")
                         .description("Read and return the contents of a file")
-                        .parameters(params)
+                        .parameters(paramsRead)
                         .build())
                 .build();
-        return List.of(readTool);
+
+        var writeTool = ChatCompletionTool.builder()
+                .type(JsonString.of("function"))
+                .function(FunctionDefinition.builder()
+                        .name("Write")
+                        .description("Write content to a file")
+                        .parameters(paramsWrite)
+                        .build()
+                ).build();
+
+        return List.of(readTool, writeTool);
     }
 
     private static String processRead(String arguments) throws IOException {
@@ -133,5 +163,14 @@ public class Main {
 
         Path path = Path.of(filePath);
         return Files.readString(path);
+    }
+
+    private static String processWrite(String arguments) throws IOException {
+        JsonNode jsonNode = new ObjectMapper().readTree(arguments);
+        String filePath = jsonNode.get("file_path").asText();
+        String content = jsonNode.get("content").asText();
+
+        Files.writeString(Path.of(filePath), content);
+        return "File written successfully";
     }
 }
